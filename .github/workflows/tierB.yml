@@ -1,0 +1,103 @@
+name: Tier B puzzle workers
+
+# Fork de harbor-puzzle-compute: roda o modelo Tier B do 10 ETH Challenge
+# (dutch@1 fog@5 parrot@12 + fiber + fork + 1 plantada + 2 de prosa) distribuido
+# em shards nos runners gratuitos do GitHub Actions (repo publico).
+#
+# Dispare manualmente na aba Actions. Rode 'selftest' primeiro; depois 'search'.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "selftest (valida a derivacao) ou search (lanca os shards)"
+        type: choice
+        options: [selftest, search]
+        default: selftest
+
+permissions:
+  contents: read   # nao precisa de carteira, RPC, exchange nem credencial de nuvem
+
+env:
+  TARGET: "0x9c2f44efad0c1e852a09df9939e6daf061140caf"
+  SHARDS: "60"
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install --only-binary :all: coincurve pycryptodome
+      - name: Selftest (vetor canonico BIP-39)
+        run: python worker/run_tierB.py --mode selftest
+
+  preflight:
+    needs: selftest
+    if: ${{ inputs.mode == 'search' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir saldo do escrow (aborta se 0)
+        run: |
+          bal=$(curl -s "https://eth.blockscout.com/api/v2/addresses/${TARGET}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('coin_balance','0'))")
+          echo "coin_balance = $bal wei"
+          if [ "$bal" = "0" ] || [ -z "$bal" ]; then
+            echo "::error::escrow vazio ou inacessivel — nao vale rodar"; exit 1
+          fi
+
+  search:
+    needs: [selftest, preflight]
+    if: ${{ inputs.mode == 'search' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350          # < 6h, cap do runner gratuito
+    strategy:
+      fail-fast: false
+      max-parallel: 20            # limite de concorrencia do tier gratuito
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,
+                20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,
+                40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install --only-binary :all: coincurve pycryptodome
+      - name: Buscar shard ${{ matrix.shard }}
+        run: |
+          python worker/run_tierB.py --mode search \
+            --shard ${{ matrix.shard }} --shards ${SHARDS} --workers 4 \
+            --pubkey config/operator-hit-public.pem --results results
+      - name: Subir resultados do shard (so metadados; hit vai criptografado)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: results/shard-*
+          retention-days: 90
+
+  summarize:
+    needs: search
+    if: ${{ always() && inputs.mode == 'search' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: all }
+      - name: Agregar e apontar hit (se houver)
+        run: |
+          python3 - <<'PY'
+          import json, glob, os
+          hit = False; done = 0; shards = 0
+          for s in glob.glob('all/**/summary.json', recursive=True):
+              d = json.load(open(s)); shards += 1; done += d.get('units_done', 0)
+              if d.get('found'): hit = True; print("HIT no shard", d.get('shard'))
+          print(f"shards relatados: {shards} | conjuntos varridos: {done}")
+          enc = glob.glob('all/**/encrypted_hit.bin', recursive=True)
+          if hit or enc:
+              print("::warning::*** HIT *** — baixe encrypted_hit.bin e decripte com a chave privada LOCAL")
+          else:
+              print("sem match nesta rodada (Tier B negativo, testemunhado pelo selftest)")
+          PY

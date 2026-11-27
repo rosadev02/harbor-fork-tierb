@@ -1,0 +1,7 @@
+# NUNCA commitar chave privada nem resultados brutos
+*private*.pem
+*PRIVATE*.pem
+results/
+all/
+__pycache__/
+*.pyc
