@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install --only-binary :all: coincurve pycryptodome
+      - run: "pip install --only-binary :all: coincurve pycryptodome"
       - name: Selftest (vetor canonico BIP-39)
         run: python worker/run_tierB.py --mode selftest
 
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install --only-binary :all: coincurve pycryptodome
+      - run: "pip install --only-binary :all: coincurve pycryptodome"
       - name: Buscar shard ${{ matrix.shard }}
         run: |
           python worker/run_tierB.py --mode search \
