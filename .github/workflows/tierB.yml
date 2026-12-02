@@ -14,6 +14,11 @@ on:
         type: choice
         options: [selftest, search]
         default: selftest
+      indices:
+        description: "quantas contas 0..n-1 testar por seed (1 = Tier B classico; 6 = contas 0-5)"
+        type: choice
+        options: ["1", "6"]
+        default: "1"
 
 permissions:
   contents: read   # nao precisa de carteira, RPC, exchange nem credencial de nuvem
@@ -69,6 +74,7 @@ jobs:
         run: |
           python worker/run_tierB.py --mode search \
             --shard ${{ matrix.shard }} --shards ${SHARDS} --workers 4 \
+            --indices ${{ github.event.inputs.indices }} \
             --pubkey config/operator-hit-public.pem --results results
       - name: Subir resultados do shard (so metadados; hit vai criptografado)
         if: always()

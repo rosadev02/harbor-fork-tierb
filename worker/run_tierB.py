@@ -60,19 +60,37 @@ def checksum_ok(ws):
         b = (b << 11) | IDX[w]
     return (hashlib.sha256((b >> 4).to_bytes(16, 'big')).digest()[0] >> 4) == (b & 0xF)
 
-def derive(ws):
+def _node_m44_60_0_0(ws):
+    """no pai m/44'/60'/0'/0 — PBKDF2 (caro) feito UMA vez; reusado por todos os indices de conta."""
     seed = hashlib.pbkdf2_hmac('sha512', (' '.join(ws)).encode(), b'mnemonic', 2048)
     I = hmac.new(b"Bitcoin seed", seed, hashlib.sha512).digest()
     k, c = I[:32], I[32:]
-    for i in (0x8000002C, 0x8000003C, 0x80000000, 0, 0):
+    for i in (0x8000002C, 0x8000003C, 0x80000000, 0):     # 44' 60' 0' 0  (sem o indice final)
         d = (b'\x00' + k + struct.pack('>I', i)) if i >= 0x80000000 else \
             (coincurve.PrivateKey(k).public_key.format(True) + struct.pack('>I', i))
         I = hmac.new(c, d, hashlib.sha512).digest()
         k = ((int.from_bytes(I[:32], 'big') + int.from_bytes(k, 'big')) % N).to_bytes(32, 'big')
         c = I[32:]
-    pub = coincurve.PrivateKey(k).public_key.format(False)[1:]
+    return k, c
+
+def _addr_at(k, c, idx):
+    """endereco MetaMask em m/44'/60'/0'/0/idx (child nao-endurecido, barato)."""
+    d = coincurve.PrivateKey(k).public_key.format(True) + struct.pack('>I', idx)
+    I = hmac.new(c, d, hashlib.sha512).digest()
+    k2 = ((int.from_bytes(I[:32], 'big') + int.from_bytes(k, 'big')) % N).to_bytes(32, 'big')
+    pub = coincurve.PrivateKey(k2).public_key.format(False)[1:]
     h = keccak.new(digest_bits=256); h.update(pub)
     return '0x' + h.digest()[-20:].hex()
+
+def derive(ws):
+    """indice 0 — comportamento certificado inalterado."""
+    k, c = _node_m44_60_0_0(ws)
+    return _addr_at(k, c, 0)
+
+def derive_indices(ws, n):
+    """enderecos dos indices de conta 0..n-1 reusando o no pai (PBKDF2 uma vez so)."""
+    k, c = _node_m44_60_0_0(ws)
+    return [_addr_at(k, c, i) for i in range(n)]
 
 # ------------------------------------------------------------------- modelo Tier B
 ANCORAS = {0: 'dutch', 4: 'fog', 11: 'parrot'}          # 0-indexado
@@ -104,10 +122,16 @@ def frases(nove):
             f[p] = w
         yield f
 
+INDICES = 1   # nº de indices de conta a testar (0..INDICES-1); 1 = so a conta 0 (Tier B classico)
+
 def worker(nove):
     for f in frases(nove):
-        if checksum_ok(f) and derive(f) == TARGET:
-            return f
+        if checksum_ok(f):
+            if INDICES <= 1:
+                if derive(f) == TARGET:
+                    return f
+            elif TARGET in derive_indices(f, INDICES):
+                return f
     return None
 
 # ------------------------------------------------------------------------ selftest
@@ -115,6 +139,9 @@ def selftest():
     kat = ['abandon'] * 11 + ['about']
     assert checksum_ok(kat), "pre-filtro de checksum falhou"
     assert derive(kat) == '0x9858effd232b4033e47d90003d41ec34ecaeda94', "derivacao ERRADA"
+    # multi-indice: o no pai reusado tem que dar o MESMO endereco no indice 0
+    assert derive_indices(kat, 3)[0] == '0x9858effd232b4033e47d90003d41ec34ecaeda94', "derive_indices[0] ERRADO"
+    assert len(derive_indices(kat, 6)) == 6
     assert not checksum_ok(['abandon'] * 12), "pre-filtro aceitou frase invalida"
     todas = VIDEO + OBRIG + PA + PROSA + list(ANCORAS.values())
     fora = [w for w in todas if w not in WORDSET]
@@ -130,6 +157,8 @@ def selftest():
     print(f"  derivacao certificada contra o vetor canonico BIP-39 + controle negativo")
     print(f"  Tier B: {n:,} conjuntos x 9! = {n*362880:,} arranjos (~{n*362880//16:,} derivacoes)")
     print(f"  ancoras dutch@1 fog@5 parrot@12 ; video fixo {' '.join(VIDEO)} ; +fiber +fork")
+    if INDICES > 1:
+        print(f"  MODO MULTI-INDICE: testando contas 0..{INDICES-1} por seed (no pai reusado)")
 
 # -------------------------------------------------------------------------- search
 def shard_slice(shards, shard):
@@ -190,7 +219,10 @@ def main():
     ap.add_argument('--workers', type=int, choices=[1, 2, 4], default=4)
     ap.add_argument('--pubkey', default=os.path.join(HERE, '..', 'config', 'operator-hit-public.pem'))
     ap.add_argument('--results', default=os.path.join(HERE, '..', 'results'))
+    ap.add_argument('--indices', type=int, default=1, help="nº de contas 0..n-1 por seed (1=Tier B classico)")
     args = ap.parse_args()
+    global INDICES
+    INDICES = max(1, args.indices)
     if args.mode == 'selftest':
         selftest()
     else:
